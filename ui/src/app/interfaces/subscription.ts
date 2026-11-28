@@ -13,6 +13,7 @@ export interface SubscriptionRow {
   skip_subscriber_only?: boolean;
   upload_to_s3?: boolean;
   s3_delete_local?: boolean;
+  s3_folder?: string;
   clip_start?: number | null;
   clip_end?: number | null;
   last_checked: number | null;

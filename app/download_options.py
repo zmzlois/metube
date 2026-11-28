@@ -41,6 +41,7 @@ class DownloadOptions:
     audio_tags: str = 'with_cover'
     upload_to_s3: bool = False
     s3_delete_local: bool = False
+    s3_folder: str = ''
     video_password: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self):

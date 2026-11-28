@@ -22,6 +22,7 @@ from watchfiles import awatch
 
 import bg_tasks
 import format_catalog
+from s3_storage import describe_upload_error, normalize_folder
 from ytdl import DownloadQueueNotifier, DownloadQueue, Download
 from download_options import DownloadOptions
 from subscriptions import SubscriptionManager, SubscriptionNotifier, SubscriptionInfo, browse_playlist, coerce_optional_bool
@@ -953,6 +954,14 @@ def _str_field(post: dict, key: str, default):
     return value
 
 
+def _s3_folder_field(post: dict, key: str) -> str:
+    """A bucket folder body field, normalized to '' or 'a/b/'."""
+    try:
+        return normalize_folder(_str_field(post, key, ''))
+    except ValueError as exc:
+        raise web.HTTPBadRequest(reason=str(exc)) from exc
+
+
 def _playlist_item_limit_field(post: dict) -> int:
     value = post.get('playlist_item_limit')
     if value is None:
@@ -988,6 +997,7 @@ def parse_download_options(post: dict) -> tuple[str, DownloadOptions]:
     sponsorblock = _bool_field(post, 'sponsorblock', False)
     upload_to_s3 = _bool_field(post, 'upload_to_s3', False)
     s3_delete_local = _bool_field(post, 's3_delete_local', False)
+    s3_folder = _s3_folder_field(post, 's3_folder')
     audio_tags = str(post.get('audio_tags') or format_catalog.choice_default('audio', 'audio_tags')).strip().lower()
     chapter_template = _str_field(post, 'chapter_template', config.OUTPUT_TEMPLATE_CHAPTER)
     subtitle_language = post.get('subtitle_language')
@@ -1073,6 +1083,7 @@ def parse_download_options(post: dict) -> tuple[str, DownloadOptions]:
         audio_tags=audio_tags,
         upload_to_s3=upload_to_s3,
         s3_delete_local=s3_delete_local,
+        s3_folder=s3_folder,
         chapter_template=chapter_template,
         subtitle_language=subtitle_language,
         subtitle_mode=subtitle_mode,
@@ -1207,6 +1218,7 @@ async def subscribe(request):
         audio_tags=options.audio_tags,
         upload_to_s3=options.upload_to_s3,
         s3_delete_local=options.s3_delete_local,
+        s3_folder=options.s3_folder,
         title_regex=post.get('title_regex'),
         skip_subscriber_only=skip_subscriber_only,
         clip_start=options.clip_start,
@@ -1230,7 +1242,7 @@ async def subscriptions_update(request):
         k: v
         for k, v in post.items()
         if k != 'id'
-        and k in ('enabled', 'check_interval_minutes', 'name', 'folder', 'title_regex', 'skip_subscriber_only', 'upload_to_s3', 's3_delete_local')
+        and k in ('enabled', 'check_interval_minutes', 'name', 'folder', 'title_regex', 'skip_subscriber_only', 'upload_to_s3', 's3_delete_local', 's3_folder')
     }
     if not changes:
         raise web.HTTPBadRequest(reason='no valid fields to update')
@@ -1294,6 +1306,24 @@ async def s3_settings_update(request):
     except ValueError as exc:
         # json body so the settings modal can show the message as-is
         return web.json_response({'error': str(exc)}, status=400)
+
+
+@routes.get(config.URL_PREFIX + 's3/folders')
+async def s3_folders(request):
+    if not config.ALLOW_S3_SETTINGS:
+        return web.json_response({'error': 'S3 settings are disabled (ALLOW_S3_SETTINGS)'}, status=403)
+    if not dqueue.s3.is_configured:
+        return web.json_response({'error': 'S3 is not configured'}, status=400)
+    try:
+        parent = normalize_folder(request.query.get('parent', ''))
+    except ValueError as exc:
+        return web.json_response({'error': str(exc)}, status=400)
+    try:
+        folders = await asyncio.get_running_loop().run_in_executor(
+            None, dqueue.s3.list_folders, parent)
+    except Exception as exc:
+        return web.json_response({'error': describe_upload_error(exc)}, status=502)
+    return web.json_response({'folders': folders})
 
 
 @routes.post(config.URL_PREFIX + 'delete')
@@ -1582,6 +1612,7 @@ app.router.add_route('OPTIONS', config.URL_PREFIX + 'subscriptions/check', add_c
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'upload-cookies', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'delete-cookies', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 's3/settings', add_cors)
+app.router.add_route('OPTIONS', config.URL_PREFIX + 's3/folders', add_cors)
 
 async def on_prepare(request, response):
     origin = request.headers.get('Origin')

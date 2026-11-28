@@ -19,6 +19,7 @@ import yt_dlp.networking.impersonate
 import bg_tasks
 from dl_formats import merge_ytdl_option_layers
 from download_options import DownloadOptions
+from s3_storage import normalize_folder
 from state_store import AtomicJsonStore, read_legacy_shelf
 from url_guard import validate_url, download_proxies
 
@@ -340,6 +341,7 @@ class SubscriptionInfo:
     audio_tags: str = "with_cover"
     upload_to_s3: bool = False
     s3_delete_local: bool = False
+    s3_folder: str = ""
     chapter_template: str = ""
     subtitle_language: str = "en"
     subtitle_mode: str = "prefer_manual"
@@ -385,6 +387,7 @@ class SubscriptionInfo:
             audio_tags=self.audio_tags,
             upload_to_s3=self.upload_to_s3,
             s3_delete_local=self.s3_delete_local,
+            s3_folder=self.s3_folder,
         )
 
     def to_public_dict(self) -> dict:
@@ -403,6 +406,7 @@ class SubscriptionInfo:
             "skip_subscriber_only": self.skip_subscriber_only,
             "upload_to_s3": self.upload_to_s3,
             "s3_delete_local": self.s3_delete_local,
+            "s3_folder": self.s3_folder,
             "clip_start": self.clip_start,
             "clip_end": self.clip_end,
             "last_checked": self.last_checked,
@@ -431,6 +435,7 @@ def _subscription_to_record(sub: SubscriptionInfo) -> dict[str, Any]:
         "audio_tags": sub.audio_tags,
         "upload_to_s3": sub.upload_to_s3,
         "s3_delete_local": sub.s3_delete_local,
+        "s3_folder": sub.s3_folder,
         "chapter_template": sub.chapter_template,
         "subtitle_language": sub.subtitle_language,
         "subtitle_mode": sub.subtitle_mode,
@@ -785,6 +790,7 @@ class SubscriptionManager:
         audio_tags: str = "with_cover",
         upload_to_s3: bool = False,
         s3_delete_local: bool = False,
+        s3_folder: str = "",
         title_regex: Any = None,
         skip_subscriber_only: Any = None,
         clip_start: Optional[float] = None,
@@ -883,6 +889,7 @@ class SubscriptionManager:
                 audio_tags=audio_tags,
                 upload_to_s3=bool(upload_to_s3),
                 s3_delete_local=bool(s3_delete_local),
+                s3_folder=s3_folder,
                 chapter_template=chapter_template or "",
                 subtitle_language=subtitle_language,
                 subtitle_mode=subtitle_mode,
@@ -979,6 +986,16 @@ class SubscriptionManager:
                 except ValueError as exc:
                     return {"status": "error", "msg": str(exc)}
 
+        validated_s3_folder: Optional[str] = None
+        if "s3_folder" in changes:
+            try:
+                value = changes["s3_folder"]
+                if not isinstance(value, str):
+                    raise ValueError("s3_folder must be a string")
+                validated_s3_folder = normalize_folder(value)
+            except ValueError as exc:
+                return {"status": "error", "msg": str(exc)}
+
         enabled_set = False
         validated_enabled = False
         if "enabled" in changes:
@@ -1018,6 +1035,8 @@ class SubscriptionManager:
                 sub.skip_subscriber_only = validated_skip_so
             for name, value in s3_flags.items():
                 setattr(sub, name, value)
+            if validated_s3_folder is not None:
+                sub.s3_folder = validated_s3_folder
 
         updated = await self._mutate(sub_id, apply)
         if updated is None:

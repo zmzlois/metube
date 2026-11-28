@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnInit }
 import { FormsModule } from '@angular/forms';
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { S3Settings } from '../interfaces';
-import { DownloadsService } from '../services/downloads.service';
+import { DownloadsService, s3ErrorMessage } from '../services/downloads.service';
 
 /**
  * Modal for the S3 storage settings. The secret key is write-only: the server
@@ -108,7 +108,7 @@ export class S3SettingsComponent implements OnInit {
           this.applySettings(settings);
           this.showMessage('Saved.', false);
         },
-        error: (err: HttpErrorResponse) => this.showMessage(errorText(err), true),
+        error: (err: HttpErrorResponse) => this.showMessage(s3ErrorMessage(err, 'Could not save S3 settings'), true),
       });
   }
 
@@ -131,13 +131,4 @@ export class S3SettingsComponent implements OnInit {
     this.isError = isError;
     this.cdr.markForCheck();
   }
-}
-
-// the server sends {error: '...'}, but take whatever text is around
-function errorText(err: HttpErrorResponse): string {
-  const body = err.error;
-  if (typeof body === 'string' && body) {
-    return body;
-  }
-  return body?.error || body?.msg || err.message || 'Could not save S3 settings';
 }

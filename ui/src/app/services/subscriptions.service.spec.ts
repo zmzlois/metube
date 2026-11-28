@@ -31,6 +31,7 @@ function basePayload(): SubscribePayload {
     sponsorblock: false,
     uploadToS3: false,
     s3DeleteLocal: false,
+    s3Folder: '',
     audioTags: 'with_cover',
     chapterTemplate: '',
     subtitleLanguage: 'en',
@@ -67,6 +68,13 @@ describe('SubscriptionsService', () => {
     service.subscribe({ ...basePayload(), uploadToS3: true, s3DeleteLocal: true }).subscribe();
     const req = httpMock.expectOne('subscribe');
     expect(req.request.body).toEqual(expect.objectContaining({ upload_to_s3: true, s3_delete_local: true }));
+    req.flush({ status: 'ok' });
+  });
+
+  it('subscribe() carries the s3 folder', () => {
+    service.subscribe({ ...basePayload(), s3Folder: 'shows/' }).subscribe();
+    const req = httpMock.expectOne('subscribe');
+    expect(req.request.body).toEqual(expect.objectContaining({ s3_folder: 'shows/' }));
     req.flush({ status: 'ok' });
   });
 

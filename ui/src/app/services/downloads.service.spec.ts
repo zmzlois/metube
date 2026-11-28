@@ -39,6 +39,7 @@ function basePayload(): AddDownloadPayload {
     sponsorblock: false,
     uploadToS3: false,
     s3DeleteLocal: false,
+    s3Folder: '',
     audioTags: 'with_cover',
     chapterTemplate: '',
     subtitleLanguage: 'en',
@@ -87,6 +88,7 @@ describe('DownloadsService', () => {
         split_by_chapters: false,
         upload_to_s3: false,
         s3_delete_local: false,
+        s3_folder: '',
         audio_tags: 'with_cover',
         chapter_template: '',
         subtitle_language: 'en',
@@ -146,6 +148,24 @@ describe('DownloadsService', () => {
     }).subscribe({ error: (err) => (status = err.status) });
     httpMock.expectOne('s3/settings').flush({ error: 'bucket is required' }, { status: 400, statusText: 'Bad Request' });
     expect(status).toBe(400);
+  });
+
+  it('add() carries the s3 folder', () => {
+    service.add({ ...basePayload(), s3Folder: 'music/2026/' }).subscribe();
+    const req = httpMock.expectOne('add');
+    expect(req.request.body).toEqual(expect.objectContaining({ s3_folder: 'music/2026/' }));
+    req.flush({ status: 'ok' });
+  });
+
+  it('getS3Folders() sends the parent as an encoded query param', () => {
+    let folders: string[] = [];
+    service.getS3Folders('my music&more/').subscribe((res) => (folders = res.folders));
+    const req = httpMock.expectOne((r) => r.url === 's3/folders');
+    expect(req.request.method).toBe('GET');
+    expect(req.request.params.get('parent')).toBe('my music&more/');
+    expect(req.request.urlWithParams).toBe('s3/folders?parent=my%20music%26more/');
+    req.flush({ folders: ['my music&more/a/'] });
+    expect(folders).toEqual(['my music&more/a/']);
   });
 
   it('add() sends clip_start and clip_end when set', () => {

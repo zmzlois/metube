@@ -412,3 +412,178 @@ def test_subscription_carries_the_s3_flags():
     public = sub.to_public_dict()
     assert (public["upload_to_s3"], public["s3_delete_local"]) == (True, True)
     assert _subscription_to_record(sub)["s3_delete_local"] is True
+
+
+def test_upload_error_hides_local_path():
+    from boto3.exceptions import S3UploadFailedError
+    from botocore.exceptions import ClientError
+    from s3_storage import describe_upload_error
+
+    client_error = ClientError(
+        {"Error": {"Code": "NoSuchBucket", "Message": "The specified bucket does not exist"}}, "PutObject")
+    try:
+        try:
+            raise client_error
+        except ClientError as e:
+            raise S3UploadFailedError(f"Failed to upload /srv/secret/dl/a.mp4 to b/k: {e}")
+    except S3UploadFailedError as wrapped:
+        text = describe_upload_error(wrapped)
+    assert text == "NoSuchBucket: The specified bucket does not exist"
+    assert "/srv/secret" not in text
+
+    missing = FileNotFoundError(2, "No such file or directory", "/srv/secret/dl/a.mp4")
+    assert describe_upload_error(missing) == "No such file or directory"
+
+
+# s3 folders
+
+@pytest.mark.parametrize("raw, expected", [
+    ("", ""),
+    ("  /  ", ""),
+    ("music", "music/"),
+    ("/music/2026/", "music/2026/"),
+    ("a\\b\\c", "a/b/c/"),
+    ("a//b///c", "a/b/c/"),
+    (" a / b ", "a / b/"),
+])
+def test_normalize_folder(raw, expected):
+    from s3_storage import normalize_folder
+    assert normalize_folder(raw) == expected
+
+
+@pytest.mark.parametrize("bad", ["..", "a/../b", "./a", "a\\..\\b", "a/\x00b", "a\nb"])
+def test_normalize_folder_rejects_traversal_and_control_chars(bad):
+    from s3_storage import normalize_folder
+    with pytest.raises(ValueError):
+        normalize_folder(bad)
+
+
+class FakePaginatorClient:
+    """A client whose list_objects_v2 paginator returns canned pages."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def get_paginator(self, name):
+        assert name == "list_objects_v2"
+        return self
+
+    def paginate(self, **kwargs):
+        self.calls.append(kwargs)
+        return iter(self.pages)
+
+
+def test_list_folders_is_relative_sorted_and_across_pages(s3):
+    client = FakePaginatorClient([
+        {"CommonPrefixes": [{"Prefix": "metube/music/2026/"}, {"Prefix": "metube/music/2025/"}]},
+        {"CommonPrefixes": [{"Prefix": "metube/music/2024/"}]},
+        {},
+    ])
+    s3._client = client
+    assert s3.list_folders("music/") == ["music/2024/", "music/2025/", "music/2026/"]
+    assert client.calls == [{"Bucket": "media", "Prefix": "metube/music/", "Delimiter": "/"}]
+
+
+def test_list_folders_top_level_and_cap(s3):
+    many = [{"Prefix": f"metube/f{i:04d}/"} for i in range(1200)]
+    s3._client = FakePaginatorClient([{"CommonPrefixes": many}])
+    folders = s3.list_folders("")
+    assert len(folders) == 1000 and folders[0] == "f0000/"
+    assert s3._client.calls[0]["Prefix"] == "metube/"
+
+
+def test_key_with_folder(s3):
+    assert s3.key_for("v.mp4", "music/2026/") == "metube/music/2026/v.mp4"
+    s3.update_settings({**SETTINGS, "prefix": ""})
+    assert s3.key_for("v.mp4", "music/") == "music/v.mp4"
+    assert s3.key_for("sub/v.mp4") == "sub/v.mp4"
+
+
+@pytest.mark.asyncio
+async def test_upload_uses_the_s3_folder(dq_env, s3):
+    client = FakeClient()
+    dq = _queue_with_s3(dq_env, s3, client)
+    download = _finished_download(dq_env)
+    download.info.s3_folder = "music/2026/"
+    await _finish(dq, download)
+    assert [key for _, _, key in client.uploaded] == ["metube/music/2026/video.mp4"]
+    assert download.info.s3_key == "metube/music/2026/video.mp4"
+
+
+@pytest.mark.asyncio
+async def test_folders_route(s3_routes):
+    s3_routes._client = FakePaginatorClient([{"CommonPrefixes": [{"Prefix": "metube/a/"}]}])
+    req = MagicMock(query={"parent": "/x\\y"})
+    ok = await main.s3_folders(req)
+    assert ok.status == 200 and json.loads(ok.text) == {"folders": ["a/"]}
+    assert s3_routes._client.calls[0]["Prefix"] == "metube/x/y/"
+
+
+@pytest.mark.asyncio
+async def test_folders_route_errors(s3_routes, monkeypatch):
+    bad = await main.s3_folders(MagicMock(query={"parent": "../x"}))
+    assert bad.status == 400
+
+    from botocore.exceptions import ClientError
+
+    class Denied:
+        def get_paginator(self, name):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no ListBucket"}}, "ListObjectsV2")
+    s3_routes._client = Denied()
+    failed = await main.s3_folders(MagicMock(query={}))
+    assert failed.status == 502 and "AccessDenied" in json.loads(failed.text)["error"]
+
+    s3_routes.update_settings({**SETTINGS, "bucket": ""})
+    unconfigured = await main.s3_folders(MagicMock(query={}))
+    assert unconfigured.status == 400
+    assert json.loads(unconfigured.text) == {"error": "S3 is not configured"}
+
+    monkeypatch.setattr(main.config, "ALLOW_S3_SETTINGS", False)
+    assert (await main.s3_folders(MagicMock(query={}))).status == 403
+
+
+def test_parse_download_options_reads_and_rejects_s3_folder():
+    body = {"url": "https://example.com/v", "download_type": "video", "quality": "best", "format": "any"}
+    assert main.parse_download_options(body)[1].s3_folder == ""
+    assert main.parse_download_options({**body, "s3_folder": "/a\\b"})[1].s3_folder == "a/b/"
+    with pytest.raises(web.HTTPBadRequest):
+        main.parse_download_options({**body, "s3_folder": "../x"})
+    with pytest.raises(web.HTTPBadRequest):
+        main.parse_download_options({**body, "s3_folder": 5})
+
+
+def test_old_records_default_s3_folder_to_empty():
+    info = _download_info_from_record({"id": "i", "title": "t", "url": "u", "quality": "best", "format": "any"})
+    assert info.s3_folder == ""
+
+
+def test_s3_folder_survives_a_persisted_record(dq_env):
+    info = _make_download(dq_env, status="finished", filename="v.mp4").info
+    info.s3_folder = "a/b/"
+    restored = _download_info_from_record(_download_info_to_record(info, include_entry=False))
+    assert restored.s3_folder == "a/b/"
+
+
+@pytest.mark.asyncio
+async def test_subscription_s3_folder_round_trip(tmp_path):
+    from subscriptions import SubscriptionInfo, _subscription_to_record
+    sub = SubscriptionInfo(id="s", name="n", url="https://example.com/c", s3_folder="a/b/")
+    assert sub.download_options().s3_folder == "a/b/"
+    assert sub.to_public_dict()["s3_folder"] == "a/b/"
+    assert _subscription_to_record(sub)["s3_folder"] == "a/b/"
+    assert SubscriptionInfo(id="s", name="n", url="u").s3_folder == ""
+
+
+@pytest.mark.asyncio
+async def test_subscription_update_normalizes_and_validates_s3_folder(tmp_path):
+    from subscriptions import SubscriptionInfo, SubscriptionManager
+    from test_subscriptions import _Config, _Notifier, _Queue
+    mgr = SubscriptionManager(_Config(str(tmp_path)), _Queue(), _Notifier())
+    mgr._subs["s"] = SubscriptionInfo(id="s", name="n", url="https://example.com/c")
+
+    ok = await mgr.update_subscription("s", {"s3_folder": "/a\\b"})
+    assert ok["status"] == "ok" and mgr._subs["s"].s3_folder == "a/b/"
+    for bad in ("../x", 5):
+        assert (await mgr.update_subscription("s", {"s3_folder": bad}))["status"] == "error"
+    assert mgr._subs["s"].s3_folder == "a/b/"

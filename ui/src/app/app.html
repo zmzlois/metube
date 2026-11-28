@@ -387,6 +387,29 @@
                       </div>
                     </div>
                     @if (uploadToS3 && s3Configured) {
+                    <div class="col-md-4">
+                      <div class="input-group">
+                        <span class="input-group-text help-title" ngbPopover="Folder in the bucket, under your key prefix. Pick one or type a new name; blank = the prefix itself." triggers="click" autoClose="outside" container="body">S3 Folder</span>
+                        <input type="text"
+                          class="form-control"
+                          placeholder="Bucket root"
+                          name="s3Folder"
+                          [ngModel]="s3Folder"
+                          (ngModelChange)="s3FolderChanged($event)"
+                          [ngbTypeahead]="searchS3Folder"
+                          [resultFormatter]="s3FolderLabel"
+                          [editable]="true"
+                          [focusFirst]="false"
+                          (focus)="s3FolderFocus$.next($any($event.target).value)"
+                          (click)="s3FolderClick$.next($any($event.target).value)"
+                          (selectItem)="s3FolderPicked($event.item)"
+                          #s3FolderTypeahead="ngbTypeahead"
+                          [disabled]="addInProgress || subscribeInProgress || downloads.loading">
+                      </div>
+                      @if (s3FolderError) {
+                        <div class="form-text text-warning">{{ s3FolderError }}</div>
+                      }
+                    </div>
                     <div class="col-auto">
                       <div class="form-check form-switch">
                         <input class="form-check-input" type="checkbox" role="switch" id="checkbox-s3-delete-local"

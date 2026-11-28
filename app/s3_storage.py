@@ -34,6 +34,37 @@ def _check_http_url(name: str, value: str) -> None:
         raise ValueError(f"'{name}' must be an http:// or https:// url")
 
 
+def describe_upload_error(exc: BaseException) -> str:
+    """A short error for the ui that never leaks local paths.
+
+    boto3 wraps s3's own error in an S3UploadFailedError whose text starts
+    with the full local file path, so dig out the original ClientError and
+    show just its code and message. file errors only get their reason.
+    """
+    seen = exc
+    while seen is not None:
+        response = getattr(seen, 'response', None)
+        error = response.get('Error') if isinstance(response, dict) else None
+        if error:
+            return f"{error.get('Code', 'Error')}: {error.get('Message', '')}".rstrip(': ')
+        seen = seen.__cause__ or seen.__context__
+    if isinstance(exc, OSError):
+        return exc.strerror or type(exc).__name__
+    return str(exc)
+
+
+def normalize_folder(value: str) -> str:
+    """A bucket folder as '' or 'a/b/'; raises ValueError for anything fishy."""
+    parts = [p for p in value.strip().replace('\\', '/').split('/') if p]
+    for part in parts:
+        if part in ('.', '..') or any(ord(c) < 32 or ord(c) == 127 for c in part):
+            raise ValueError(f"invalid s3 folder '{value}'")
+    return '/'.join(parts) + '/' if parts else ''
+
+
+_MAX_FOLDERS = 1000
+
+
 class S3Storage:
     """Settings store plus uploader for one s3-compatible bucket."""
 
@@ -97,11 +128,17 @@ class S3Storage:
         except OSError:
             pass
 
-    def key_for(self, rel_name: str) -> str:
-        """Object key: the prefix (if any) plus the relative path with forward slashes."""
+    def _prefix(self) -> str:
+        """The configured prefix as '' or 'a/b/'."""
         prefix = self._settings['prefix'].strip('/')
-        key = rel_name.replace(os.sep, '/').lstrip('/')
-        return f'{prefix}/{key}' if prefix else key
+        return f'{prefix}/' if prefix else ''
+
+    def key_for(self, rel_name: str, folder: str = '') -> str:
+        """Object key: prefix, then the (normalized) s3 folder, then the relative path.
+
+        the local custom folder is deliberately not part of it, the s3 folder replaces it.
+        """
+        return self._prefix() + folder + rel_name.replace(os.sep, '/').lstrip('/')
 
     def url_for(self, key: str) -> str:
         public_url = self._settings['public_url']
@@ -126,6 +163,21 @@ class S3Storage:
                 options['region_name'] = s['region']
             self._client = boto3.client('s3', **options)
         return self._client
+
+    def list_folders(self, parent: str) -> list[str]:
+        """Sub-folders of *parent* (already normalized), relative to the prefix; blocking.
+
+        stops at 1000 so a huge bucket can't make this run forever.
+        """
+        base = self._prefix()
+        pages = self._get_client().get_paginator('list_objects_v2').paginate(
+            Bucket=self._settings['bucket'], Prefix=base + parent, Delimiter='/')
+        folders: list[str] = []
+        for page in pages:
+            folders += [c['Prefix'][len(base):] for c in page.get('CommonPrefixes', [])]
+            if len(folders) >= _MAX_FOLDERS:
+                break
+        return sorted(folders[:_MAX_FOLDERS])
 
     def upload_files(self, uploads: list[tuple[str, str]]) -> None:
         """Upload (local_path, key) pairs, blocking; raises on the first failure.

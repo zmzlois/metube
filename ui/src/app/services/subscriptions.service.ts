@@ -95,6 +95,7 @@ export class SubscriptionsService {
       sponsorblock: payload.sponsorblock,
       upload_to_s3: payload.uploadToS3,
       s3_delete_local: payload.s3DeleteLocal,
+      s3_folder: payload.s3Folder,
       audio_tags: payload.audioTags,
       chapter_template: payload.chapterTemplate,
       subtitle_language: payload.subtitleLanguage,
@@ -124,7 +125,7 @@ export class SubscriptionsService {
     changes: Partial<
       Pick<
         SubscriptionRow,
-        'enabled' | 'check_interval_minutes' | 'name' | 'title_regex' | 'skip_subscriber_only' | 'upload_to_s3' | 's3_delete_local'
+        'enabled' | 'check_interval_minutes' | 'name' | 'title_regex' | 'skip_subscriber_only' | 'upload_to_s3' | 's3_delete_local' | 's3_folder'
       >
     >,
   ) {

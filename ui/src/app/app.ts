@@ -1,7 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, ElementRef, afterNextRender, viewChild, viewChildren, inject, OnDestroy, OnInit } from '@angular/core';
-import { Observable, OperatorFunction, Subject, Subscription, from, map, merge, debounceTime, distinctUntilChanged, filter, finalize, mergeMap, tap } from 'rxjs';
+import { Observable, OperatorFunction, Subject, Subscription, catchError, from, map, merge, of, switchMap, debounceTime, distinctUntilChanged, filter, finalize, mergeMap, tap } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
@@ -10,7 +10,7 @@ import { NgSelectModule } from '@ng-select/ng-select';
 import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload, faCloudUploadAlt } from '@fortawesome/free-solid-svg-icons';
 import { faGithub } from '@fortawesome/free-brands-svg-icons';
 import { CookieService } from 'ngx-cookie-service';
-import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService } from './services/downloads.service';
+import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService, s3ErrorMessage } from './services/downloads.service';
 import { MeTubeSocket } from './services/metube-socket.service';
 import { SubscriptionsService } from './services/subscriptions.service';
 import { ToastService } from './services/toast.service';
@@ -92,6 +92,11 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   sponsorblock: boolean;
   uploadToS3: boolean;
   s3DeleteLocal: boolean;
+  s3Folder: string;
+  // the s3 folder picker lists one bucket level at a time; this is the level on show
+  s3FolderLevel = '';
+  s3FolderChoices: string[] = [];
+  s3FolderError = '';
   // whether the server allows s3 settings at all; everything s3 is hidden when it doesn't
   s3Enabled = false;
   // whether the server has a complete s3 setup; the toggle stays off until it does
@@ -121,6 +126,10 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   readonly urlInputs = viewChildren<ElementRef<HTMLInputElement>>('urlInput');
   folderFocus$ = new Subject<string>();
   folderClick$ = new Subject<string>();
+  s3FolderFocus$ = new Subject<string>();
+  s3FolderClick$ = new Subject<string>();
+  s3FolderPicked$ = new Subject<string>();
+  readonly s3FolderTypeahead = viewChild<NgbTypeahead>('s3FolderTypeahead');
   ytDlpOptionsUpdateTime: string | null = null;
   ytDlpVersion: string | null = null;
   metubeVersion: string | null = null;
@@ -182,6 +191,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.sponsorblock = this.settings.get('metube_sponsorblock') === 'true';
     this.uploadToS3 = this.settings.get('metube_upload_to_s3') === 'true';
     this.s3DeleteLocal = this.settings.get('metube_s3_delete_local') === 'true';
+    this.s3Folder = this.settings.get('metube_s3_folder');
     this.audioTags = this.settings.get('metube_audio_tags');
     // Will be set from backend configuration, use empty string as placeholder
     this.chapterTemplate = this.settings.get('metube_chapter_template') || '';
@@ -302,6 +312,70 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       }),
     );
   };
+
+  // typing only re-lists when it moves to another level; focus, click and picking always do
+  searchS3Folder: OperatorFunction<string, readonly string[]> = (text$: Observable<string>) => {
+    const typed$ = text$.pipe(
+      debounceTime(150),
+      distinctUntilChanged(),
+      map((term) => ({ term, force: false })),
+    );
+    const opened$ = merge(
+      this.s3FolderFocus$,
+      this.s3FolderClick$.pipe(filter(() => !this.s3FolderTypeahead()?.isPopupOpen())),
+      this.s3FolderPicked$,
+    ).pipe(map((term) => ({ term, force: true })));
+    return merge(typed$, opened$).pipe(
+      switchMap(({ term, force }) => this.listS3Level(term ?? '', force)),
+    );
+  };
+
+  private listS3Level(term: string, force: boolean): Observable<string[]> {
+    const level = term.slice(0, term.lastIndexOf('/') + 1);
+    const matching = (folders: string[]) => {
+      const up = level ? [this.parentOfS3Level(level)] : [];
+      return [...up, ...folders.filter((f) => f.startsWith(term))].slice(0, 20);
+    };
+    if (!force && level === this.s3FolderLevel && !this.s3FolderError) {
+      return of(matching(this.s3FolderChoices));
+    }
+    return this.downloads.getS3Folders(level).pipe(
+      map((res) => {
+        this.s3FolderLevel = level;
+        this.s3FolderChoices = res.folders;
+        this.s3FolderError = '';
+        return matching(res.folders);
+      }),
+      catchError((err: HttpErrorResponse) => {
+        // the input stays usable; the reason shows under it
+        this.s3FolderError = s3ErrorMessage(err, 'Could not list S3 folders');
+        this.cdr.markForCheck();
+        return of([]);
+      }),
+    );
+  }
+
+  private parentOfS3Level(level: string): string {
+    return level.slice(0, level.slice(0, -1).lastIndexOf('/') + 1);
+  }
+
+  // the entry for the level above the one on show reads as "up", not as a folder
+  s3FolderLabel = (item: string): string =>
+    item === this.parentOfS3Level(this.s3FolderLevel) && item !== this.s3FolderLevel
+      ? `.. (up one level${item ? ': ' + item : ''})`
+      : item;
+
+  // the typeahead re-subscribes to its search right after emitting selectItem,
+  // so a pick sent synchronously is lost. wait a tick, then list the picked
+  // folder's subfolders and the popup reopens with them
+  s3FolderPicked(folder: string) {
+    setTimeout(() => this.s3FolderPicked$.next(folder));
+  }
+
+  s3FolderChanged(value: string) {
+    this.s3Folder = value;
+    this.settings.set('metube_s3_folder', value.trim());
+  }
 
   isAudioType() {
     return this.downloadType === 'audio';
@@ -752,6 +826,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private buildAddPayload(overrides: Partial<AddDownloadPayload> = {}): AddDownloadPayload {
     const allowYtdlOptionsOverrides = this.allowYtdlOptionsOverrides();
     const uploadToS3 = overrides.uploadToS3 ?? (this.uploadToS3 && this.s3Configured);
+    const s3Folder = (overrides.s3Folder ?? this.s3Folder ?? '').trim();
     return {
       url: overrides.url ?? this.addUrl,
       downloadType: overrides.downloadType ?? this.downloadType,
@@ -767,6 +842,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       // a remembered toggle does nothing while s3 isn't set up
       uploadToS3: uploadToS3,
       s3DeleteLocal: uploadToS3 && (overrides.s3DeleteLocal ?? this.s3DeleteLocal),
+      s3Folder: uploadToS3 ? s3Folder : '',
       audioTags: overrides.audioTags ?? this.audioTags,
       chapterTemplate: overrides.chapterTemplate ?? this.chapterTemplate,
       subtitleLanguage: overrides.subtitleLanguage ?? this.subtitleLanguage,

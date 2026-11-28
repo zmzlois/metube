@@ -26,7 +26,7 @@ from download_options import DownloadOptions
 import format_catalog
 from music_metadata import MusicMetadataPreProcessor
 from datetime import datetime
-from s3_storage import S3Storage
+from s3_storage import S3Storage, describe_upload_error
 from state_store import AtomicJsonStore, from_json_compatible, read_legacy_shelf, to_json_compatible
 from subscriptions import _entry_id, annotate_feed_entry, is_channel_extraction, unexpected_ytdl_error
 from url_guard import validate_url, install_socket_guard, socket_guard_scope, download_proxies
@@ -595,6 +595,7 @@ _DOWNLOAD_INFO_DEFAULTS: dict[str, Any] = {
     "audio_tags": "with_cover",
     "upload_to_s3": False,
     "s3_delete_local": False,
+    "s3_folder": "",
     "s3_local_removed": False,
     "s3_key": None,
     "s3_url": None,
@@ -651,6 +652,7 @@ class DownloadInfo:
         video_password=None,
         upload_to_s3=False,
         s3_delete_local=False,
+        s3_folder='',
     ):
         self.id = id if len(custom_name_prefix) == 0 else f'{custom_name_prefix}.{id}'
         self.title = title if len(custom_name_prefix) == 0 else f'{custom_name_prefix}.{title}'
@@ -680,6 +682,7 @@ class DownloadInfo:
         self.audio_tags = audio_tags
         self.upload_to_s3 = upload_to_s3
         self.s3_delete_local = s3_delete_local
+        self.s3_folder = s3_folder
         self.s3_local_removed = False
         self.s3_key = self.s3_url = self.s3_error = None
         self.video_password = video_password
@@ -780,6 +783,7 @@ _PERSISTED_DOWNLOAD_FIELDS = (
     "audio_tags",
     "upload_to_s3",
     "s3_delete_local",
+    "s3_folder",
     "s3_local_removed",
     "s3_key",
     "s3_url",
@@ -1811,16 +1815,16 @@ class DownloadQueue:
         await self.notifier.updated(info)
         try:
             files = self._s3_local_files(download)
-            uploads = [(path, self.s3.key_for(rel_name)) for rel_name, path in files]
+            uploads = [(path, self.s3.key_for(rel_name, info.s3_folder)) for rel_name, path in files]
             await self._run_in_own_thread(self.s3.upload_files, uploads)
             if info.filename:
-                info.s3_key = self.s3.key_for(info.filename)
+                info.s3_key = self.s3.key_for(info.filename, info.s3_folder)
                 info.s3_url = self.s3.url_for(info.s3_key)
             if info.s3_delete_local:
                 info.s3_local_removed = self._remove_uploaded_files([path for path, _ in uploads])
         except Exception as exc:
             log.warning(f'S3 upload failed for {info.title}: {exc!r}')
-            info.s3_error = str(exc)
+            info.s3_error = describe_upload_error(exc)
         finally:
             info.msg = None
 

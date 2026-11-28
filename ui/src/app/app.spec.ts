@@ -1,7 +1,7 @@
 import { ApplicationRef, ChangeDetectorRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { HttpClient } from '@angular/common/http';
-import { Subject, of } from 'rxjs';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { Subject, of, throwError } from 'rxjs';
 import { App } from './app';
 import { NgbModal, NgbModalRef } from '@ng-bootstrap/ng-bootstrap';
 import { AddDownloadPayload, DownloadsService } from './services/downloads.service';
@@ -101,6 +101,19 @@ class DownloadsServiceStub {
   }
 
   s3Enabled = true;
+  s3FolderCalls: string[] = [];
+  s3FolderTree: Record<string, string[]> = {
+    '': ['music/', 'shows/'],
+    'music/': ['music/2025/', 'music/2026/'],
+  };
+  s3FolderError: { error: string } | null = null;
+
+  getS3Folders(parent: string) {
+    this.s3FolderCalls.push(parent);
+    return this.s3FolderError
+      ? throwError(() => new HttpErrorResponse({ status: 502, error: this.s3FolderError }))
+      : of({ folders: this.s3FolderTree[parent] ?? [] });
+  }
   s3Configured = true;
 
   getS3Settings() {
@@ -1065,6 +1078,102 @@ describe('App', () => {
       const payload = app['buildAddPayload']();
       expect(payload.uploadToS3).toBe(false);
       expect(payload.s3DeleteLocal).toBe(false);
+    });
+
+    describe('s3 folder picker', () => {
+      // runs the typeahead operator on one term and returns what it offers
+      function offered(app: App, term: string, trigger: 'focus' | 'typed' = 'focus'): string[] {
+        const text$ = new Subject<string>();
+        let result: readonly string[] = [];
+        app.searchS3Folder(text$).subscribe((r) => (result = r));
+        if (trigger === 'focus') {
+          app.s3FolderFocus$.next(term);
+        } else {
+          vi.useFakeTimers();
+          text$.next(term);
+          vi.advanceTimersByTime(200);
+          vi.useRealTimers();
+        }
+        return [...result];
+      }
+
+      function setupApp() {
+        const app = TestBed.createComponent(App).componentInstance;
+        app.ngOnInit();
+        return app;
+      }
+
+      it('lists the top level on open, with no up entry', () => {
+        const app = setupApp();
+        expect(offered(app, '')).toEqual(['music/', 'shows/']);
+        expect(downloads.s3FolderCalls).toEqual(['']);
+      });
+
+      it('lists the children of a picked folder, with an up entry', () => {
+        const app = setupApp();
+        const text$ = new Subject<string>();
+        let result: readonly string[] = [];
+        app.searchS3Folder(text$).subscribe((r) => (result = r));
+        app.s3FolderPicked$.next('music/');
+        expect(downloads.s3FolderCalls).toEqual(['music/']);
+        expect([...result]).toEqual(['', 'music/2025/', 'music/2026/']);
+        expect(app.s3FolderLabel('')).toBe('.. (up one level)');
+        expect(app.s3FolderLabel('music/2025/')).toBe('music/2025/');
+      });
+
+      it('lists a picked folder only after the typeahead re-subscribes', () => {
+        vi.useFakeTimers();
+        try {
+          const app = setupApp();
+          let result: readonly string[] = [];
+          app.s3FolderPicked('music/');
+          // the typeahead subscribes to its search after selectItem fires
+          app.searchS3Folder(new Subject<string>()).subscribe((r) => (result = r));
+          expect(downloads.s3FolderCalls).toEqual([]);
+          vi.advanceTimersByTime(0);
+          expect(downloads.s3FolderCalls).toEqual(['music/']);
+          expect([...result]).toEqual(['', 'music/2025/', 'music/2026/']);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('goes up to the parent level when the up entry is picked', () => {
+        const app = setupApp();
+        const text$ = new Subject<string>();
+        let result: readonly string[] = [];
+        app.searchS3Folder(text$).subscribe((r) => (result = r));
+        app.s3FolderPicked$.next('music/2025/');
+        expect([...result][0]).toBe('music/');
+        app.s3FolderPicked$.next('music/');
+        expect(downloads.s3FolderCalls).toEqual(['music/2025/', 'music/']);
+      });
+
+      it('filters typing within a level without asking the server again', () => {
+        const app = setupApp();
+        offered(app, '');
+        expect(offered(app, 'mu', 'typed')).toEqual(['music/']);
+        expect(downloads.s3FolderCalls).toEqual(['']);
+      });
+
+      it('shows the server error and keeps the input usable', () => {
+        downloads.s3FolderError = { error: 'AccessDenied: no list' };
+        const app = setupApp();
+        expect(offered(app, '')).toEqual([]);
+        expect(app.s3FolderError).toBe('AccessDenied: no list');
+        app.s3FolderChanged('new/folder/');
+        expect(app.s3Folder).toBe('new/folder/');
+      });
+
+      it('sends the trimmed folder, and an empty one when upload is off', () => {
+        const app = setupApp();
+        app.uploadToS3 = true;
+        app.s3FolderChanged('  music/2026/ ');
+        expect(app['buildAddPayload']().s3Folder).toBe('music/2026/');
+        expect(TestBed.inject(SettingsStore).get('metube_s3_folder')).toBe('music/2026/');
+        app.uploadToS3 = false;
+        expect(app['buildAddPayload']().s3Folder).toBe('');
+      });
     });
 
     it('remembers the choice', () => {
