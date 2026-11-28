@@ -375,6 +375,53 @@
                         <label class="form-check-label" for="checkbox-split-chapters">Split by chapters</label>
                       </div>
                     </div>
+                    @if (s3Enabled) {
+                    <div class="col-auto">
+                      <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" id="checkbox-upload-s3"
+                          name="uploadToS3" [(ngModel)]="uploadToS3" (change)="uploadToS3Changed()"
+                          [disabled]="!s3Configured || addInProgress || subscribeInProgress || downloads.loading">
+                        <label class="form-check-label" for="checkbox-upload-s3"
+                          [ngbPopover]="s3Configured ? 'Upload the finished file to your S3 bucket.' : 'Set up S3 storage under Tools first.'"
+                          triggers="hover" container="body">Upload to S3</label>
+                      </div>
+                    </div>
+                    @if (uploadToS3 && s3Configured) {
+                    <div class="col-md-4">
+                      <div class="input-group">
+                        <span class="input-group-text help-title" ngbPopover="Folder in the bucket, under your key prefix. Pick one or type a new name; blank = the prefix itself." triggers="click" autoClose="outside" container="body">S3 Folder</span>
+                        <input type="text"
+                          class="form-control"
+                          placeholder="Bucket root"
+                          name="s3Folder"
+                          [ngModel]="s3Folder"
+                          (ngModelChange)="s3FolderChanged($event)"
+                          [ngbTypeahead]="searchS3Folder"
+                          [resultFormatter]="s3FolderLabel"
+                          [editable]="true"
+                          [focusFirst]="false"
+                          (focus)="s3FolderFocus$.next($any($event.target).value)"
+                          (click)="s3FolderClick$.next($any($event.target).value)"
+                          (selectItem)="s3FolderPicked($event.item)"
+                          #s3FolderTypeahead="ngbTypeahead"
+                          [disabled]="addInProgress || subscribeInProgress || downloads.loading">
+                      </div>
+                      @if (s3FolderError) {
+                        <div class="form-text text-warning">{{ s3FolderError }}</div>
+                      }
+                    </div>
+                    <div class="col-auto">
+                      <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" id="checkbox-s3-delete-local"
+                          name="s3DeleteLocal" [(ngModel)]="s3DeleteLocal" (change)="s3DeleteLocalChanged()"
+                          [disabled]="addInProgress || subscribeInProgress || downloads.loading">
+                        <label class="form-check-label" for="checkbox-s3-delete-local"
+                          ngbPopover="Delete the file from this server once it's safely in the bucket."
+                          triggers="hover" container="body">Remove local copy</label>
+                      </div>
+                    </div>
+                    }
+                    }
                     @if (splitByChapters) {
                     <div class="col">
                       <div class="input-group">
@@ -597,6 +644,18 @@
                     </div>
                   </div>
                 </div>
+                @if (s3Enabled) {
+                <div class="col-md-4">
+                  <div class="action-group-label help-title" ngbPopover="Upload finished downloads to an S3-compatible bucket (AWS S3, Cloudflare R2, ...)." triggers="click" autoClose="outside" container="body">S3 Storage</div>
+                  <button type="button" class="btn btn-secondary w-100" (click)="openS3SettingsModal()">
+                    <fa-icon [icon]="faCloudUploadAlt" class="me-2" />
+                    {{ s3Configured ? 'S3 Settings' : 'Set up S3' }}
+                  </button>
+                  <div class="cookie-status" [class.active]="s3Configured">
+                    {{ s3Configured ? 'S3 upload ready' : 'S3 not configured' }}
+                  </div>
+                </div>
+                }
               </div>
             </div>
           </div>

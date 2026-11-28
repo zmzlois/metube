@@ -13,8 +13,10 @@ import {
   faCheckCircle,
   faChevronDown,
   faChevronRight,
+  faCloudUploadAlt,
   faCopy,
   faDownload,
+  faExclamationTriangle,
   faExternalLinkAlt,
   faRedoAlt,
   faShareNodes,
@@ -83,8 +85,10 @@ export class CompletedSectionComponent {
   readonly faCheckCircle = faCheckCircle;
   readonly faChevronDown = faChevronDown;
   readonly faChevronRight = faChevronRight;
+  readonly faCloudUploadAlt = faCloudUploadAlt;
   readonly faCopy = faCopy;
   readonly faDownload = faDownload;
+  readonly faExclamationTriangle = faExclamationTriangle;
   readonly faExternalLinkAlt = faExternalLinkAlt;
   readonly faRedoAlt = faRedoAlt;
   readonly faShareNodes = faShareNodes;
@@ -294,6 +298,11 @@ export class CompletedSectionComponent {
         );
       }
     }
+  }
+
+  // s3_url is a real link only when a public base url was set, otherwise s3://bucket/key
+  isWebUrl(url: string) {
+    return /^https?:\/\//i.test(url);
   }
 
   buildDownloadLink(download: Download) {

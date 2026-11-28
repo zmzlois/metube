@@ -49,7 +49,7 @@
                   </button>
                 }
               </div>
-              <span ngbTooltip="{{buildResultItemTooltip(entry[1])}}">@if (!!entry[1].filename) {
+              <span ngbTooltip="{{buildResultItemTooltip(entry[1])}}">@if (!!entry[1].filename && !entry[1].s3_local_removed) {
                 <a href="{{buildDownloadLink(entry[1])}}" target="_blank">{{ entry[1].title }}</a>
               } @else {
                 @if (entry[1].status === 'error') {
@@ -65,6 +65,16 @@
                   <span>{{entry[1].title}}</span>
                 }
               }</span>
+              @if (entry[1].s3_url; as s3Url) {
+                @if (isWebUrl(s3Url)) {
+                  <a href="{{s3Url}}" target="_blank" rel="noopener" class="ms-2 small" ngbTooltip="Open the S3 copy"><fa-icon [icon]="faCloudUploadAlt" class="me-1" />S3</a>
+                } @else {
+                  <small class="ms-2 text-muted" [attr.title]="s3Url"><fa-icon [icon]="faCloudUploadAlt" class="me-1" />{{ s3Url }}</small>
+                }
+              }
+              @if (entry[1].s3_error) {
+                <div class="small text-warning"><fa-icon [icon]="faExclamationTriangle" class="me-1" />S3 upload failed: {{ entry[1].s3_error }}</div>
+              }
               @if (entry[1].status === 'error' && isErrorExpanded(entry[0])) {
                 <div class="alert alert-danger py-2 px-3 mt-2 mb-0 small" style="border-left: 4px solid var(--bs-danger);">
                   <div class="d-flex justify-content-between align-items-start">
@@ -114,10 +124,10 @@
                 @if (entry[1].status === 'error') {
                   <button type="button" class="btn btn-link" [attr.aria-label]="'Retry download for ' + entry[1].title" (click)="retryDownload(entry[0], entry[1])"><fa-icon [icon]="faRedoAlt" /></button>
                 }
-                @if (entry[1].filename) {
+                @if (entry[1].filename && !entry[1].s3_local_removed) {
                   <a href="{{buildDownloadLink(entry[1])}}" download class="btn btn-link" [attr.aria-label]="'Download result file for ' + entry[1].title"><fa-icon [icon]="faDownload" /></a>
                 }
-                @if (entry[1].filename && canShareDownloads()) {
+                @if (entry[1].filename && !entry[1].s3_local_removed && canShareDownloads()) {
                   <button type="button" class="btn btn-link" [attr.aria-label]="'Share result file for ' + entry[1].title" (click)="shareDownload(entry[1])"><fa-icon [icon]="faShareNodes" /></button>
                 }
                 <a href="{{entry[1].url}}" target="_blank" class="btn btn-link" [attr.aria-label]="'Open source URL for ' + entry[1].title"><fa-icon [icon]="faExternalLinkAlt" /></a>
@@ -125,7 +135,7 @@
               </div>
             </td>
           </tr>
-        @if (entry[1].chapter_files && entry[1].chapter_files.length > 0) {
+        @if (entry[1].chapter_files && entry[1].chapter_files.length > 0 && !entry[1].s3_local_removed) {
           @for (chapterFile of entry[1].chapter_files; track chapterFile.filename) {
             <tr [class.disabled]='entry[1].deleting'>
               <td></td>

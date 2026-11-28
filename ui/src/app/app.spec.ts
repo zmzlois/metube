@@ -1,7 +1,7 @@
 import { ApplicationRef, ChangeDetectorRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { HttpClient } from '@angular/common/http';
-import { Subject, of } from 'rxjs';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { Subject, of, throwError } from 'rxjs';
 import { App } from './app';
 import { NgbModal, NgbModalRef } from '@ng-bootstrap/ng-bootstrap';
 import { AddDownloadPayload, DownloadsService } from './services/downloads.service';
@@ -98,6 +98,26 @@ class DownloadsServiceStub {
 
   getCookieStatus() {
     return of({ status: 'ok', has_cookies: false });
+  }
+
+  s3Enabled = true;
+  s3FolderCalls: string[] = [];
+  s3FolderTree: Record<string, string[]> = {
+    '': ['music/', 'shows/'],
+    'music/': ['music/2025/', 'music/2026/'],
+  };
+  s3FolderError: { error: string } | null = null;
+
+  getS3Folders(parent: string) {
+    this.s3FolderCalls.push(parent);
+    return this.s3FolderError
+      ? throwError(() => new HttpErrorResponse({ status: 502, error: this.s3FolderError }))
+      : of({ folders: this.s3FolderTree[parent] ?? [] });
+  }
+  s3Configured = true;
+
+  getS3Settings() {
+    return of(this.s3Enabled ? { enabled: true, configured: this.s3Configured } : { enabled: false });
   }
 
   getPresets() {
@@ -995,6 +1015,217 @@ describe('App', () => {
     const payload = app['buildAddPayload']();
     expect(payload.clipStart).toBe('0:10');
     expect(payload.clipEnd).toBe('1:20');
+  });
+
+  describe('upload to S3 toggle', () => {
+    it('sends the toggle with the download and the subscription when s3 is set up', () => {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.ngOnInit();
+      app.uploadToS3 = true;
+      expect(app['buildAddPayload']().uploadToS3).toBe(true);
+
+      const subs = TestBed.inject(SubscriptionsService) as unknown as SubscriptionsServiceStub;
+      app.addUrl = 'https://example.com/channel';
+      app.addSubscription();
+      expect((subs.subscribeCalls[0] as AddDownloadPayload).uploadToS3).toBe(true);
+    });
+
+    it('stays off when s3 is not set up, even if it was remembered', () => {
+      downloads.s3Configured = false;
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.ngOnInit();
+      app.uploadToS3 = true;
+      expect(app['buildAddPayload']().uploadToS3).toBe(false);
+    });
+
+    it('sends remove-local only while upload is on', () => {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.ngOnInit();
+      app.s3DeleteLocal = true;
+      app.uploadToS3 = true;
+      expect(app['buildAddPayload']().s3DeleteLocal).toBe(true);
+      app.uploadToS3 = false;
+      expect(app['buildAddPayload']().s3DeleteLocal).toBe(false);
+    });
+
+    it('shows remove-local only when upload is on, and remembers it', async () => {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#checkbox-s3-delete-local')).toBeNull();
+      app.uploadToS3 = true;
+      app.s3DeleteLocal = true;
+      app.s3DeleteLocalChanged();
+      fixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#checkbox-s3-delete-local')).not.toBeNull();
+      expect(TestBed.inject(SettingsStore).get('metube_s3_delete_local')).toBe('true');
+    });
+
+    it('hides every s3 control and sends false when the server has s3 settings off', () => {
+      downloads.s3Enabled = false;
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.uploadToS3 = true;
+      app.s3DeleteLocal = true;
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('#checkbox-upload-s3')).toBeNull();
+      expect(el.textContent).not.toContain('S3 Storage');
+      const payload = app['buildAddPayload']();
+      expect(payload.uploadToS3).toBe(false);
+      expect(payload.s3DeleteLocal).toBe(false);
+    });
+
+    describe('s3 folder picker', () => {
+      // runs the typeahead operator on one term and returns what it offers
+      function offered(app: App, term: string, trigger: 'focus' | 'typed' = 'focus'): string[] {
+        const text$ = new Subject<string>();
+        let result: readonly string[] = [];
+        app.searchS3Folder(text$).subscribe((r) => (result = r));
+        if (trigger === 'focus') {
+          app.s3FolderFocus$.next(term);
+        } else {
+          vi.useFakeTimers();
+          text$.next(term);
+          vi.advanceTimersByTime(200);
+          vi.useRealTimers();
+        }
+        return [...result];
+      }
+
+      function setupApp() {
+        const app = TestBed.createComponent(App).componentInstance;
+        app.ngOnInit();
+        return app;
+      }
+
+      it('lists the top level on open, with no up entry', () => {
+        const app = setupApp();
+        expect(offered(app, '')).toEqual(['music/', 'shows/']);
+        expect(downloads.s3FolderCalls).toEqual(['']);
+      });
+
+      it('lists the children of a picked folder, with an up entry', () => {
+        const app = setupApp();
+        const text$ = new Subject<string>();
+        let result: readonly string[] = [];
+        app.searchS3Folder(text$).subscribe((r) => (result = r));
+        app.s3FolderPicked$.next('music/');
+        expect(downloads.s3FolderCalls).toEqual(['music/']);
+        expect([...result]).toEqual(['', 'music/2025/', 'music/2026/']);
+        expect(app.s3FolderLabel('')).toBe('.. (up one level)');
+        expect(app.s3FolderLabel('music/2025/')).toBe('music/2025/');
+      });
+
+      it('lists a picked folder only after the typeahead re-subscribes', () => {
+        vi.useFakeTimers();
+        try {
+          const app = setupApp();
+          let result: readonly string[] = [];
+          app.s3FolderPicked('music/');
+          // the typeahead subscribes to its search after selectItem fires
+          app.searchS3Folder(new Subject<string>()).subscribe((r) => (result = r));
+          expect(downloads.s3FolderCalls).toEqual([]);
+          vi.advanceTimersByTime(0);
+          expect(downloads.s3FolderCalls).toEqual(['music/']);
+          expect([...result]).toEqual(['', 'music/2025/', 'music/2026/']);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('goes up to the parent level when the up entry is picked', () => {
+        const app = setupApp();
+        const text$ = new Subject<string>();
+        let result: readonly string[] = [];
+        app.searchS3Folder(text$).subscribe((r) => (result = r));
+        app.s3FolderPicked$.next('music/2025/');
+        expect([...result][0]).toBe('music/');
+        app.s3FolderPicked$.next('music/');
+        expect(downloads.s3FolderCalls).toEqual(['music/2025/', 'music/']);
+      });
+
+      it('filters typing within a level without asking the server again', () => {
+        const app = setupApp();
+        offered(app, '');
+        expect(offered(app, 'mu', 'typed')).toEqual(['music/']);
+        expect(downloads.s3FolderCalls).toEqual(['']);
+      });
+
+      it('shows the server error and keeps the input usable', () => {
+        downloads.s3FolderError = { error: 'AccessDenied: no list' };
+        const app = setupApp();
+        expect(offered(app, '')).toEqual([]);
+        expect(app.s3FolderError).toBe('AccessDenied: no list');
+        app.s3FolderChanged('new/folder/');
+        expect(app.s3Folder).toBe('new/folder/');
+      });
+
+      it('sends the trimmed folder, and an empty one when upload is off', () => {
+        const app = setupApp();
+        app.uploadToS3 = true;
+        app.s3FolderChanged('  music/2026/ ');
+        expect(app['buildAddPayload']().s3Folder).toBe('music/2026/');
+        expect(TestBed.inject(SettingsStore).get('metube_s3_folder')).toBe('music/2026/');
+        app.uploadToS3 = false;
+        expect(app['buildAddPayload']().s3Folder).toBe('');
+      });
+    });
+
+    it('remembers the choice', () => {
+      const app = TestBed.createComponent(App).componentInstance;
+      app.uploadToS3 = true;
+      app.uploadToS3Changed();
+      expect(TestBed.inject(SettingsStore).get('metube_upload_to_s3')).toBe('true');
+    });
+
+    it('disables the switch until s3 is configured', async () => {
+      downloads.s3Configured = false;
+      const fixture = TestBed.createComponent(App);
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+      const input = fixture.nativeElement.querySelector('#checkbox-upload-s3') as HTMLInputElement | null;
+      expect(input?.disabled).toBe(true);
+    });
+  });
+
+  it('shows the s3 link and the s3 error on completed downloads', async () => {
+    const row = (id: string, extra: Partial<Download>) =>
+      ({ id, title: id, url: `https://example.com/${id}`, status: 'finished', filename: `${id}.mp4`, checked: false, ...extra }) as Download;
+    downloads.done.set('a', row('a', { s3_url: 'https://cdn.example.com/a.mp4' }));
+    downloads.done.set('b', row('b', { s3_url: 's3://bkt/b.mp4' }));
+    downloads.done.set('c', row('c', { s3_error: 'access denied' }));
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const link = el.querySelector('a[href="https://cdn.example.com/a.mp4"]');
+    expect(link?.getAttribute('rel')).toBe('noopener');
+    expect(el.textContent).toContain('s3://bkt/b.mp4');
+    expect(el.querySelector('a[href="s3://bkt/b.mp4"]')).toBeNull();
+    expect(el.textContent).toContain('S3 upload failed: access denied');
+  });
+
+  it('drops the local links once the local copy was removed after upload', async () => {
+    downloads.done.set('a', {
+      id: 'a', title: 'Gone', url: 'https://example.com/a', status: 'finished', filename: 'a.mp4', checked: false,
+      s3_url: 'https://cdn.example.com/a.mp4', s3_local_removed: true,
+    } as Download);
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Gone');
+    expect(el.querySelector('app-completed-section a[download]')).toBeNull();
+    expect(el.querySelector('a[href="https://cdn.example.com/a.mp4"]')).not.toBeNull();
+    expect(Array.from(el.querySelectorAll('app-completed-section a')).some((a) => a.textContent?.trim() === 'Gone')).toBe(false);
   });
 
   it('retries a failed download by its server-side queue id', () => {

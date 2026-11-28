@@ -1,9 +1,9 @@
 import { inject, Injectable } from '@angular/core';
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Observable, of, Subject } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { MeTubeSocket } from './metube-socket.service';
-import { Download, FormatCatalog, Status, State } from '../interfaces';
+import { Download, FormatCatalog, S3Settings, S3SettingsUpdate, Status, State } from '../interfaces';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 // Maximum number of /add or /retry requests to have in flight at once when
@@ -24,6 +24,9 @@ export interface AddDownloadPayload {
   autoStart: boolean;
   splitByChapters: boolean;
   sponsorblock: boolean;
+  uploadToS3: boolean;
+  s3DeleteLocal: boolean;
+  s3Folder: string;
   audioTags: string;
   chapterTemplate: string;
   subtitleLanguage: string;
@@ -33,6 +36,15 @@ export interface AddDownloadPayload {
   clipStart?: string;
   clipEnd?: string;
   videoPassword?: string;
+}
+
+// the server sends {error: '...'}, but take whatever text is around
+export function s3ErrorMessage(err: HttpErrorResponse, fallback: string): string {
+  const body = err.error;
+  if (typeof body === 'string' && body) {
+    return body;
+  }
+  return body?.error || body?.msg || err.message || fallback;
 }
 
 export interface BrowsePayload {
@@ -185,6 +197,9 @@ export class DownloadsService {
       auto_start: payload.autoStart,
       split_by_chapters: payload.splitByChapters,
       sponsorblock: payload.sponsorblock,
+      upload_to_s3: payload.uploadToS3,
+      s3_delete_local: payload.s3DeleteLocal,
+      s3_folder: payload.s3Folder,
       audio_tags: payload.audioTags,
       chapter_template: payload.chapterTemplate,
       subtitle_language: payload.subtitleLanguage,
@@ -287,6 +302,23 @@ export class DownloadsService {
     return this.http.post<{ status: string; msg?: string }>('delete-cookies', {}).pipe(
       catchError(this.handleHTTPError)
     );
+  }
+
+  // null when the server can't be reached, so the form just treats s3 as not set up
+  getS3Settings() {
+    return this.http.get<S3Settings>('s3/settings').pipe(
+      catchError(() => of(null))
+    );
+  }
+
+  // the folders one level under parent ('' = top); errors go to the caller to show inline
+  getS3Folders(parent: string) {
+    return this.http.get<{ folders: string[] }>('s3/folders', { params: new HttpParams().set('parent', parent) });
+  }
+
+  // errors are left to the caller so the settings panel can show the server's message
+  saveS3Settings(settings: S3SettingsUpdate) {
+    return this.http.post<S3Settings>('s3/settings', settings);
   }
 
   getCookieStatus() {

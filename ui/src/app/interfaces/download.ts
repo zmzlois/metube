@@ -12,6 +12,13 @@ export interface Download {
   playlist_item_limit: number;
   split_by_chapters?: boolean;
   sponsorblock?: boolean;
+  upload_to_s3?: boolean;
+  s3_key?: string | null;
+  s3_url?: string | null;
+  s3_error?: string | null;
+  s3_delete_local?: boolean;
+  s3_folder?: string;
+  s3_local_removed?: boolean;
   audio_tags?: string;
   chapter_template?: string;
   subtitle_language?: string;

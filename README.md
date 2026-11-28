@@ -96,6 +96,7 @@ Templates use [yt-dlp's output template syntax](https://github.com/yt-dlp/yt-dlp
 | `YTDL_OPTIONS_PRESETS` | `{}` | Named option bundles, picked per download in the UI. |
 | `YTDL_OPTIONS_PRESETS_FILE` | | Path to a JSON file of presets. Reloaded when it changes; wins over `YTDL_OPTIONS_PRESETS` for the same name. |
 | `ALLOW_YTDL_OPTIONS_OVERRIDES` | `false` | Show a field for per-download yt-dlp options in the UI. Trusted users only: it allows running commands in the container. |
+| `ALLOW_S3_SETTINGS` | `false` | Enable S3 uploads and the S3 settings panel. MeTube has no login of its own: only turn this on behind an authenticating reverse proxy. |
 | `YTDL_NIGHTLY_UPDATE_TIME` | | Use [nightly yt-dlp builds](https://github.com/yt-dlp/yt-dlp-nightly-builds), upgrading and restarting daily at this time (`HH:MM`, 24-hour). |
 
 ### Web server and network
