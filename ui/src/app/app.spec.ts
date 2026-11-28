@@ -100,6 +100,13 @@ class DownloadsServiceStub {
     return of({ status: 'ok', has_cookies: false });
   }
 
+  s3Enabled = true;
+  s3Configured = true;
+
+  getS3Settings() {
+    return of(this.s3Enabled ? { enabled: true, configured: this.s3Configured } : { enabled: false });
+  }
+
   getPresets() {
     return of({ presets: ['Preset A'] });
   }
@@ -995,6 +1002,121 @@ describe('App', () => {
     const payload = app['buildAddPayload']();
     expect(payload.clipStart).toBe('0:10');
     expect(payload.clipEnd).toBe('1:20');
+  });
+
+  describe('upload to S3 toggle', () => {
+    it('sends the toggle with the download and the subscription when s3 is set up', () => {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.ngOnInit();
+      app.uploadToS3 = true;
+      expect(app['buildAddPayload']().uploadToS3).toBe(true);
+
+      const subs = TestBed.inject(SubscriptionsService) as unknown as SubscriptionsServiceStub;
+      app.addUrl = 'https://example.com/channel';
+      app.addSubscription();
+      expect((subs.subscribeCalls[0] as AddDownloadPayload).uploadToS3).toBe(true);
+    });
+
+    it('stays off when s3 is not set up, even if it was remembered', () => {
+      downloads.s3Configured = false;
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.ngOnInit();
+      app.uploadToS3 = true;
+      expect(app['buildAddPayload']().uploadToS3).toBe(false);
+    });
+
+    it('sends remove-local only while upload is on', () => {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.ngOnInit();
+      app.s3DeleteLocal = true;
+      app.uploadToS3 = true;
+      expect(app['buildAddPayload']().s3DeleteLocal).toBe(true);
+      app.uploadToS3 = false;
+      expect(app['buildAddPayload']().s3DeleteLocal).toBe(false);
+    });
+
+    it('shows remove-local only when upload is on, and remembers it', async () => {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#checkbox-s3-delete-local')).toBeNull();
+      app.uploadToS3 = true;
+      app.s3DeleteLocal = true;
+      app.s3DeleteLocalChanged();
+      fixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#checkbox-s3-delete-local')).not.toBeNull();
+      expect(TestBed.inject(SettingsStore).get('metube_s3_delete_local')).toBe('true');
+    });
+
+    it('hides every s3 control and sends false when the server has s3 settings off', () => {
+      downloads.s3Enabled = false;
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.uploadToS3 = true;
+      app.s3DeleteLocal = true;
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('#checkbox-upload-s3')).toBeNull();
+      expect(el.textContent).not.toContain('S3 Storage');
+      const payload = app['buildAddPayload']();
+      expect(payload.uploadToS3).toBe(false);
+      expect(payload.s3DeleteLocal).toBe(false);
+    });
+
+    it('remembers the choice', () => {
+      const app = TestBed.createComponent(App).componentInstance;
+      app.uploadToS3 = true;
+      app.uploadToS3Changed();
+      expect(TestBed.inject(SettingsStore).get('metube_upload_to_s3')).toBe('true');
+    });
+
+    it('disables the switch until s3 is configured', async () => {
+      downloads.s3Configured = false;
+      const fixture = TestBed.createComponent(App);
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+      const input = fixture.nativeElement.querySelector('#checkbox-upload-s3') as HTMLInputElement | null;
+      expect(input?.disabled).toBe(true);
+    });
+  });
+
+  it('shows the s3 link and the s3 error on completed downloads', async () => {
+    const row = (id: string, extra: Partial<Download>) =>
+      ({ id, title: id, url: `https://example.com/${id}`, status: 'finished', filename: `${id}.mp4`, checked: false, ...extra }) as Download;
+    downloads.done.set('a', row('a', { s3_url: 'https://cdn.example.com/a.mp4' }));
+    downloads.done.set('b', row('b', { s3_url: 's3://bkt/b.mp4' }));
+    downloads.done.set('c', row('c', { s3_error: 'access denied' }));
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const link = el.querySelector('a[href="https://cdn.example.com/a.mp4"]');
+    expect(link?.getAttribute('rel')).toBe('noopener');
+    expect(el.textContent).toContain('s3://bkt/b.mp4');
+    expect(el.querySelector('a[href="s3://bkt/b.mp4"]')).toBeNull();
+    expect(el.textContent).toContain('S3 upload failed: access denied');
+  });
+
+  it('drops the local links once the local copy was removed after upload', async () => {
+    downloads.done.set('a', {
+      id: 'a', title: 'Gone', url: 'https://example.com/a', status: 'finished', filename: 'a.mp4', checked: false,
+      s3_url: 'https://cdn.example.com/a.mp4', s3_local_removed: true,
+    } as Download);
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Gone');
+    expect(el.querySelector('app-completed-section a[download]')).toBeNull();
+    expect(el.querySelector('a[href="https://cdn.example.com/a.mp4"]')).not.toBeNull();
+    expect(Array.from(el.querySelectorAll('app-completed-section a')).some((a) => a.textContent?.trim() === 'Gone')).toBe(false);
   });
 
   it('retries a failed download by its server-side queue id', () => {

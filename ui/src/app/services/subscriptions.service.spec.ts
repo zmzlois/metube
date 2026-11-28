@@ -29,6 +29,8 @@ function basePayload(): SubscribePayload {
     autoStart: true,
     splitByChapters: false,
     sponsorblock: false,
+    uploadToS3: false,
+    s3DeleteLocal: false,
     audioTags: 'with_cover',
     chapterTemplate: '',
     subtitleLanguage: 'en',
@@ -59,6 +61,13 @@ describe('SubscriptionsService', () => {
 
     service = TestBed.inject(SubscriptionsService);
     httpMock = TestBed.inject(HttpTestingController);
+  });
+
+  it('subscribe() carries the upload_to_s3 and s3_delete_local flags', () => {
+    service.subscribe({ ...basePayload(), uploadToS3: true, s3DeleteLocal: true }).subscribe();
+    const req = httpMock.expectOne('subscribe');
+    expect(req.request.body).toEqual(expect.objectContaining({ upload_to_s3: true, s3_delete_local: true }));
+    req.flush({ status: 'ok' });
   });
 
   it('subscribe() carries the sponsorblock flag', () => {

@@ -338,6 +338,8 @@ class SubscriptionInfo:
     split_by_chapters: bool = False
     sponsorblock: bool = False
     audio_tags: str = "with_cover"
+    upload_to_s3: bool = False
+    s3_delete_local: bool = False
     chapter_template: str = ""
     subtitle_language: str = "en"
     subtitle_mode: str = "prefer_manual"
@@ -381,6 +383,8 @@ class SubscriptionInfo:
             clip_end=self.clip_end,
             sponsorblock=self.sponsorblock,
             audio_tags=self.audio_tags,
+            upload_to_s3=self.upload_to_s3,
+            s3_delete_local=self.s3_delete_local,
         )
 
     def to_public_dict(self) -> dict:
@@ -397,6 +401,8 @@ class SubscriptionInfo:
             "folder": self.folder,
             "title_regex": self.title_regex,
             "skip_subscriber_only": self.skip_subscriber_only,
+            "upload_to_s3": self.upload_to_s3,
+            "s3_delete_local": self.s3_delete_local,
             "clip_start": self.clip_start,
             "clip_end": self.clip_end,
             "last_checked": self.last_checked,
@@ -423,6 +429,8 @@ def _subscription_to_record(sub: SubscriptionInfo) -> dict[str, Any]:
         "split_by_chapters": sub.split_by_chapters,
         "sponsorblock": sub.sponsorblock,
         "audio_tags": sub.audio_tags,
+        "upload_to_s3": sub.upload_to_s3,
+        "s3_delete_local": sub.s3_delete_local,
         "chapter_template": sub.chapter_template,
         "subtitle_language": sub.subtitle_language,
         "subtitle_mode": sub.subtitle_mode,
@@ -775,6 +783,8 @@ class SubscriptionManager:
         ytdl_options_overrides: Optional[dict[str, Any]] = None,
         sponsorblock: bool = False,
         audio_tags: str = "with_cover",
+        upload_to_s3: bool = False,
+        s3_delete_local: bool = False,
         title_regex: Any = None,
         skip_subscriber_only: Any = None,
         clip_start: Optional[float] = None,
@@ -871,6 +881,8 @@ class SubscriptionManager:
                 split_by_chapters=bool(split_by_chapters),
                 sponsorblock=bool(sponsorblock),
                 audio_tags=audio_tags,
+                upload_to_s3=bool(upload_to_s3),
+                s3_delete_local=bool(s3_delete_local),
                 chapter_template=chapter_template or "",
                 subtitle_language=subtitle_language,
                 subtitle_mode=subtitle_mode,
@@ -959,6 +971,14 @@ class SubscriptionManager:
             except ValueError as exc:
                 return {"status": "error", "msg": str(exc)}
 
+        s3_flags: dict[str, bool] = {}
+        for name in ("upload_to_s3", "s3_delete_local"):
+            if name in changes:
+                try:
+                    s3_flags[name] = coerce_optional_bool(changes[name], field_name=name)
+                except ValueError as exc:
+                    return {"status": "error", "msg": str(exc)}
+
         enabled_set = False
         validated_enabled = False
         if "enabled" in changes:
@@ -996,6 +1016,8 @@ class SubscriptionManager:
                 sub.title_regex = validated_tr
             if skip_so_set:
                 sub.skip_subscriber_only = validated_skip_so
+            for name, value in s3_flags.items():
+                setattr(sub, name, value)
 
         updated = await self._mutate(sub_id, apply)
         if updated is None:

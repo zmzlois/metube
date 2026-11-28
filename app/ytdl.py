@@ -26,6 +26,7 @@ from download_options import DownloadOptions
 import format_catalog
 from music_metadata import MusicMetadataPreProcessor
 from datetime import datetime
+from s3_storage import S3Storage
 from state_store import AtomicJsonStore, from_json_compatible, read_legacy_shelf, to_json_compatible
 from subscriptions import _entry_id, annotate_feed_entry, is_channel_extraction, unexpected_ytdl_error
 from url_guard import validate_url, install_socket_guard, socket_guard_scope, download_proxies
@@ -592,6 +593,12 @@ _DOWNLOAD_INFO_DEFAULTS: dict[str, Any] = {
     "split_by_chapters": False,
     "sponsorblock": False,
     "audio_tags": "with_cover",
+    "upload_to_s3": False,
+    "s3_delete_local": False,
+    "s3_local_removed": False,
+    "s3_key": None,
+    "s3_url": None,
+    "s3_error": None,
     "video_password": None,
     "chapter_template": "",
     "subtitle_language": "en",
@@ -642,6 +649,8 @@ class DownloadInfo:
         sponsorblock=False,
         audio_tags='with_cover',
         video_password=None,
+        upload_to_s3=False,
+        s3_delete_local=False,
     ):
         self.id = id if len(custom_name_prefix) == 0 else f'{custom_name_prefix}.{id}'
         self.title = title if len(custom_name_prefix) == 0 else f'{custom_name_prefix}.{title}'
@@ -669,6 +678,10 @@ class DownloadInfo:
         self.split_by_chapters = split_by_chapters
         self.sponsorblock = sponsorblock
         self.audio_tags = audio_tags
+        self.upload_to_s3 = upload_to_s3
+        self.s3_delete_local = s3_delete_local
+        self.s3_local_removed = False
+        self.s3_key = self.s3_url = self.s3_error = None
         self.video_password = video_password
         self.chapter_template = chapter_template
         self.subtitle_language = subtitle_language
@@ -765,6 +778,12 @@ _PERSISTED_DOWNLOAD_FIELDS = (
     "split_by_chapters",
     "sponsorblock",
     "audio_tags",
+    "upload_to_s3",
+    "s3_delete_local",
+    "s3_local_removed",
+    "s3_key",
+    "s3_url",
+    "s3_error",
     "chapter_template",
     "subtitle_language",
     "subtitle_mode",
@@ -1499,6 +1518,7 @@ class DownloadQueue:
             max_workers=2 * self.config.MAX_CONCURRENT_DOWNLOADS + 2,
             thread_name_prefix="dl",
         )
+        self.s3 = S3Storage(os.path.join(self.config.STATE_DIR, 's3_settings.json'))
         self.done.load()
         self._add_generation = 0
         # URLs canceled while a top-level add was in flight, so a playlist
@@ -1716,7 +1736,9 @@ class DownloadQueue:
                 # If the worker did come up, nothing is reading its status any
                 # more: stop it rather than let it download unseen.
                 download._kill_if_alive()
-            await self._post_download_cleanup(download)
+        # the slot is free now, so the next download starts while this one uploads
+        await self._upload_to_s3_if_requested(download)
+        await self._post_download_cleanup(download)
 
     async def _post_download_cleanup(self, download):
         if download.info.status != 'finished':
@@ -1751,6 +1773,86 @@ class DownloadQueue:
                         self.__auto_clear_after_delay(download.info.url, clear_after),
                         name="auto_clear",
                     )
+
+    def _s3_local_files(self, download):
+        """(rel_name, full_path) of every output file that is safe to upload.
+
+        names are relative to the download's own dir (video or audio, plus
+        custom folder), the same way the trashcan delete resolves them.
+        """
+        info = download.info
+        rel_names = [info.filename] if info.filename else []
+        # chapter_files only exists once a chapter was captured
+        for extra in (getattr(info, 'chapter_files', None) or []) + (getattr(info, 'subtitle_files', None) or []):
+            if isinstance(extra, dict) and extra.get('filename'):
+                rel_names.append(extra['filename'])
+        real_base = os.path.realpath(download.download_dir)
+        files = []
+        for rel_name in dict.fromkeys(rel_names):
+            full_path = os.path.realpath(os.path.join(real_base, rel_name))
+            if not _is_within_directory(real_base, full_path):
+                raise ValueError(f'"{rel_name}" resolves outside the download directory')
+            files.append((rel_name, full_path))
+        return files
+
+    async def _upload_to_s3_if_requested(self, download):
+        """Upload a finished download's files; a failure here never fails the download."""
+        info = download.info
+        if info.status != 'finished' or not info.upload_to_s3:
+            return
+        info.s3_error = None
+        if not self.config.ALLOW_S3_SETTINGS:
+            info.s3_error = 'S3 uploads are disabled'
+            return
+        if not self.s3.is_configured:
+            info.s3_error = 'S3 is not configured'
+            return
+        info.msg = 'Uploading to S3…'
+        await self.notifier.updated(info)
+        try:
+            files = self._s3_local_files(download)
+            uploads = [(path, self.s3.key_for(rel_name)) for rel_name, path in files]
+            await self._run_in_own_thread(self.s3.upload_files, uploads)
+            if info.filename:
+                info.s3_key = self.s3.key_for(info.filename)
+                info.s3_url = self.s3.url_for(info.s3_key)
+            if info.s3_delete_local:
+                info.s3_local_removed = self._remove_uploaded_files([path for path, _ in uploads])
+        except Exception as exc:
+            log.warning(f'S3 upload failed for {info.title}: {exc!r}')
+            info.s3_error = str(exc)
+        finally:
+            info.msg = None
+
+    @staticmethod
+    async def _run_in_own_thread(func, *args):
+        """Run a blocking call on a thread of its own.
+
+        not the default executor: main.py uses it for dir listings, and uploads
+        aren't capped, so a bunch of big ones would starve it.
+        """
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="s3")
+        try:
+            return await asyncio.get_running_loop().run_in_executor(executor, func, *args)
+        finally:
+            executor.shutdown(wait=False)
+
+    @staticmethod
+    def _remove_uploaded_files(paths) -> bool:
+        """Drop local copies once everything is safely in the bucket.
+
+        returns whether they are all gone (already missing counts as gone).
+        """
+        all_removed = True
+        for path in paths:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                all_removed = False
+                log.warning(f'could not delete local file "{path}" after upload: {exc!r}')
+        return all_removed
 
     async def __auto_clear_after_delay(self, url, delay_seconds):
         await asyncio.sleep(delay_seconds)

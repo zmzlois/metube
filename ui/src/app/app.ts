@@ -7,7 +7,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import { NgbModal, NgbModule, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { NgSelectModule } from '@ng-select/ng-select';
-import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload } from '@fortawesome/free-solid-svg-icons';
+import { faTrashAlt, faCheckCircle, faTimesCircle, faCheck, faDownload, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faChevronRight, faChevronDown, faUpload, faCloudUploadAlt } from '@fortawesome/free-solid-svg-icons';
 import { faGithub } from '@fortawesome/free-brands-svg-icons';
 import { CookieService } from 'ngx-cookie-service';
 import { ADD_REQUEST_CONCURRENCY, AddDownloadPayload, DownloadsService } from './services/downloads.service';
@@ -34,6 +34,7 @@ import {
   BatchImportComponent,
   DownloadingSectionComponent,
   CompletedSectionComponent,
+  S3SettingsComponent,
 } from './components/';
 
 @Component({
@@ -89,6 +90,12 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   playlistItemLimit!: number;
   splitByChapters: boolean;
   sponsorblock: boolean;
+  uploadToS3: boolean;
+  s3DeleteLocal: boolean;
+  // whether the server allows s3 settings at all; everything s3 is hidden when it doesn't
+  s3Enabled = false;
+  // whether the server has a complete s3 setup; the toggle stays off until it does
+  s3Configured = false;
   audioTags: string;
   chapterTemplate: string;
   clipStart = '';
@@ -160,6 +167,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   faChevronRight = faChevronRight;
   faChevronDown = faChevronDown;
   faUpload = faUpload;
+  faCloudUploadAlt = faCloudUploadAlt;
   constructor() {
     // The page opens ready for a pasted URL. This waits for the first render
     // to finish: moving focus inside change detection confuses its bookkeeping.
@@ -172,6 +180,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.autoStart = this.settings.get('metube_auto_start') !== 'false';
     this.splitByChapters = this.settings.get('metube_split_chapters') === 'true';
     this.sponsorblock = this.settings.get('metube_sponsorblock') === 'true';
+    this.uploadToS3 = this.settings.get('metube_upload_to_s3') === 'true';
+    this.s3DeleteLocal = this.settings.get('metube_s3_delete_local') === 'true';
     this.audioTags = this.settings.get('metube_audio_tags');
     // Will be set from backend configuration, use empty string as placeholder
     this.chapterTemplate = this.settings.get('metube_chapter_template') || '';
@@ -217,6 +227,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       this.hasCookies = !!(data && typeof data === 'object' && 'has_cookies' in data && data.has_cookies);
       this.cdr.markForCheck();
     });
+    this.loadS3Configured();
     this.getConfiguration();
     this.getYtdlOptionsUpdateTime();
     this.getYtdlOptionPresets();
@@ -506,6 +517,30 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.settings.set('metube_sponsorblock', this.sponsorblock ? 'true' : 'false');
   }
 
+  uploadToS3Changed() {
+    this.settings.set('metube_upload_to_s3', this.uploadToS3 ? 'true' : 'false');
+  }
+
+  s3DeleteLocalChanged() {
+    this.settings.set('metube_s3_delete_local', this.s3DeleteLocal ? 'true' : 'false');
+  }
+
+  private loadS3Configured() {
+    this.downloads.getS3Settings().pipe(takeUntilDestroyed(this.destroyRef)).subscribe((s3) => {
+      this.s3Enabled = !!s3?.enabled;
+      this.s3Configured = this.s3Enabled && !!s3?.configured;
+      this.cdr.markForCheck();
+    });
+  }
+
+  openS3SettingsModal(): void {
+    // the panel may have changed the setup, so re-check once it closes either way
+    this.modal.open(S3SettingsComponent).result.then(
+      () => this.loadS3Configured(),
+      () => this.loadS3Configured(),
+    );
+  }
+
   splitByChaptersChanged() {
     this.settings.set('metube_split_chapters', this.splitByChapters ? 'true' : 'false');
   }
@@ -716,6 +751,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   private buildAddPayload(overrides: Partial<AddDownloadPayload> = {}): AddDownloadPayload {
     const allowYtdlOptionsOverrides = this.allowYtdlOptionsOverrides();
+    const uploadToS3 = overrides.uploadToS3 ?? (this.uploadToS3 && this.s3Configured);
     return {
       url: overrides.url ?? this.addUrl,
       downloadType: overrides.downloadType ?? this.downloadType,
@@ -728,6 +764,9 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       autoStart: overrides.autoStart ?? this.autoStart,
       splitByChapters: overrides.splitByChapters ?? this.splitByChapters,
       sponsorblock: overrides.sponsorblock ?? this.sponsorblock,
+      // a remembered toggle does nothing while s3 isn't set up
+      uploadToS3: uploadToS3,
+      s3DeleteLocal: uploadToS3 && (overrides.s3DeleteLocal ?? this.s3DeleteLocal),
       audioTags: overrides.audioTags ?? this.audioTags,
       chapterTemplate: overrides.chapterTemplate ?? this.chapterTemplate,
       subtitleLanguage: overrides.subtitleLanguage ?? this.subtitleLanguage,

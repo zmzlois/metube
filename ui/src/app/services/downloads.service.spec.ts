@@ -37,6 +37,8 @@ function basePayload(): AddDownloadPayload {
     autoStart: true,
     splitByChapters: false,
     sponsorblock: false,
+    uploadToS3: false,
+    s3DeleteLocal: false,
     audioTags: 'with_cover',
     chapterTemplate: '',
     subtitleLanguage: 'en',
@@ -83,6 +85,8 @@ describe('DownloadsService', () => {
         playlist_item_limit: 0,
         auto_start: true,
         split_by_chapters: false,
+        upload_to_s3: false,
+        s3_delete_local: false,
         audio_tags: 'with_cover',
         chapter_template: '',
         subtitle_language: 'en',
@@ -92,6 +96,56 @@ describe('DownloadsService', () => {
       }),
     );
     req.flush({ status: 'ok' });
+  });
+
+  it('add() carries the upload_to_s3 and s3_delete_local flags', () => {
+    service.add({ ...basePayload(), uploadToS3: true, s3DeleteLocal: true }).subscribe();
+    const req = httpMock.expectOne('add');
+    expect(req.request.body).toEqual(expect.objectContaining({ upload_to_s3: true, s3_delete_local: true }));
+    req.flush({ status: 'ok' });
+  });
+
+  it('getS3Settings() reads s3/settings', () => {
+    let result: unknown;
+    service.getS3Settings().subscribe((s) => (result = s));
+    const req = httpMock.expectOne('s3/settings');
+    expect(req.request.method).toBe('GET');
+    req.flush({ enabled: true, bucket: 'b', configured: true });
+    expect(result).toEqual({ enabled: true, bucket: 'b', configured: true });
+  });
+
+  it('getS3Settings() gives null when the request fails', () => {
+    let result: unknown = 'unset';
+    service.getS3Settings().subscribe((s) => (result = s));
+    httpMock.expectOne('s3/settings').flush('nope', { status: 500, statusText: 'Server Error' });
+    expect(result).toBeNull();
+  });
+
+  it('saveS3Settings() posts the settings and the secret', () => {
+    const settings = {
+      endpoint_url: '',
+      region: 'auto',
+      bucket: 'b',
+      access_key_id: 'k',
+      prefix: '',
+      public_url: '',
+      secret_access_key: 'shh',
+    };
+    service.saveS3Settings(settings).subscribe();
+    const req = httpMock.expectOne('s3/settings');
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual(settings);
+    expect(req.request.body).not.toHaveProperty('delete_local');
+    req.flush({});
+  });
+
+  it('saveS3Settings() passes a server error on to the caller', () => {
+    let status = 0;
+    service.saveS3Settings({
+      endpoint_url: '', region: '', bucket: '', access_key_id: '', prefix: '', public_url: '',
+    }).subscribe({ error: (err) => (status = err.status) });
+    httpMock.expectOne('s3/settings').flush({ error: 'bucket is required' }, { status: 400, statusText: 'Bad Request' });
+    expect(status).toBe(400);
   });
 
   it('add() sends clip_start and clip_end when set', () => {

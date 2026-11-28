@@ -11,6 +11,8 @@ export interface SubscriptionRow {
   folder: string;
   title_regex?: string;
   skip_subscriber_only?: boolean;
+  upload_to_s3?: boolean;
+  s3_delete_local?: boolean;
   clip_start?: number | null;
   clip_end?: number | null;
   last_checked: number | null;
